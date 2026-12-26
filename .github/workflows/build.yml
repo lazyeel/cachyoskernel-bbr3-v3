@@ -1,0 +1,120 @@
+name: Build Kernel & Push to Cachix
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - 'README.md'
+      - 'README_RU.md'
+  schedule:
+    - cron: '0 3 */3 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-cache:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install Nix (Official Upstream)
+        uses: cachix/install-nix-action@v30
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Setup Cachix
+        uses: cachix/cachix-action@v15
+        with:
+          name: cachyoskernel-bbr3-v3
+          authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
+
+      - name: Update flake inputs (on schedule)
+        if: github.event_name == 'schedule'
+        run: |
+          nix flake update
+          git add flake.lock
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git commit -m "chore: bump kernel flake inputs"
+            git push
+          fi
+
+      - name: Build CachyOS BBRv3 Kernel (kernel, modules, config)
+        run: |
+          nix build .#kernel --out-link result-kernel --print-build-logs
+          nix build .#kernel.modules --out-link result-modules --print-build-logs
+          nix build .#kernel.configfile --out-link result-config --print-build-logs
+
+      - name: Package for Generic Linux
+        run: |
+          KERNEL_OUT="$(readlink -f result-kernel)"
+          MODULES_OUT="$(readlink -f result-modules)"
+          CONFIG_OUT="$(readlink -f result-config)"
+
+          KVER="$(ls -1 "${MODULES_OUT}/lib/modules" | head -n 1)"
+          test -n "${KVER}"
+          test -f "${KERNEL_OUT}/bzImage"
+          test -d "${MODULES_OUT}/lib/modules/${KVER}"
+          echo "KVER=${KVER}" >> "$GITHUB_ENV"
+
+          PKG_NAME="linux-cachyos-server-bbr3-${KVER}-x86_64-v3"
+          rm -rf "${PKG_NAME}" "${PKG_NAME}.tar.zst" "${PKG_NAME}.tar.zst.sha256"
+          mkdir -p "${PKG_NAME}/modules"
+
+          cp -L --no-preserve=mode,ownership "${KERNEL_OUT}/bzImage" "${PKG_NAME}/bzImage"
+          [ -f "${KERNEL_OUT}/System.map" ] && cp -L --no-preserve=mode,ownership "${KERNEL_OUT}/System.map" "${PKG_NAME}/System.map"
+          cp -L --no-preserve=mode,ownership "${CONFIG_OUT}" "${PKG_NAME}/config"
+
+          cp -rf --no-preserve=mode,ownership "${MODULES_OUT}/lib/modules/${KVER}/." "${PKG_NAME}/modules/"
+          chmod -R u+w "${PKG_NAME}/modules"
+          rm -f "${PKG_NAME}/modules/build" "${PKG_NAME}/modules/source"
+
+          echo "${KVER}" > "${PKG_NAME}/kver"
+          cp install.sh "${PKG_NAME}/install.sh"
+          chmod +x "${PKG_NAME}/install.sh"
+
+          nix shell nixpkgs#zstd -c tar --zstd -cf "${PKG_NAME}.tar.zst" "${PKG_NAME}"
+          sha256sum "${PKG_NAME}.tar.zst" > "${PKG_NAME}.tar.zst.sha256"
+
+      - name: Publish GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG_NAME="v${KVER}"
+          RELEASE_TITLE="Linux CachyOS Server Kernel v${KVER} (native BBRv3, x86-64-v3, EEVDF)"
+
+          cat << 'EOF' > release_notes.md
+          ### Documentation
+          * [English Documentation](https://github.com/lazyeel/cachyoskernel-bbr3-v3/blob/main/README.md)
+          * [Русская документация](https://github.com/lazyeel/cachyoskernel-bbr3-v3/blob/main/README_RU.md)
+
+          ---
+
+          ### Key Settings
+          * Native CachyOS **BBRv3 (`tcp_bbr3`)** built-in and default (`tcp_bbr` v1 & `tcp_cubic` as modules).
+          * **`fq`** default qdisc.
+          * **`x86-64-v3`**, GCC `-O2` (`ccHarder = false`, `lto = "none"`).
+          * **`EEVDF`**, **`300 Hz`**, **`NO_HZ_IDLE`**, **`PREEMPT=y` + `PREEMPT_DYNAMIC=y`**, THP **`madvise`**.
+
+          ### Quick Install for Generic Linux (Debian, Ubuntu, Arch, Fedora)
+          ```bash
+          tar --zstd -xf linux-cachyos-server-bbr3-*.tar.zst
+          cd linux-cachyos-server-bbr3-*
+          sudo ./install.sh
+          ```
+          EOF
+
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            echo "Release ${TAG_NAME} already exists. Uploading updated assets..."
+            gh release upload "${TAG_NAME}" linux-cachyos-server-bbr3-*.tar.zst* --clobber
+          else
+            echo "Creating new release ${TAG_NAME}..."
+            gh release create "${TAG_NAME}" linux-cachyos-server-bbr3-*.tar.zst* \
+              --title "${RELEASE_TITLE}" \
+              --notes-file release_notes.md
+          fi
