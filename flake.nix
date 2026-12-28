@@ -1,5 +1,5 @@
 {
-  description = "Automated CachyOS Server Kernel with native BBRv3 (tcp_bbr3), x86-64-v3, EEVDF, and PREEMPT_DYNAMIC";
+  description = "Automated CachyOS Server Kernel with native BBRv3 (tcp_bbr3), x86-64-v3, EEVDF, HZ=1000, -O3, and PREEMPT_DYNAMIC";
 
   nixConfig = {
     extra-substituters = [ "https://cachyoskernel-bbr3-v3.cachix.org" ];
@@ -22,11 +22,11 @@
       customKernel = pkgs.cachyosKernels.linux-cachyos-server.override {
         processorOpt = "x86_64-v3";
         bbr3 = false;
-        ccHarder = false;
+        ccHarder = true;
         lto = "none";
         cpusched = "eevdf";
         tickrate = "idle";
-        hzTicks = "300";
+        hzTicks = "1000";
         preemptType = "full";
         hugepage = "madvise";
 
@@ -47,6 +47,8 @@
             NET_SCH_FQ = mkForce yes;
             DEFAULT_FQ_CODEL = mkForce no;
             DEFAULT_FQ = mkForce yes;
+
+            MQ_IOSCHED_DEADLINE = mkForce yes;
           };
       };
 

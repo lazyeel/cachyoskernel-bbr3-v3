@@ -46,15 +46,19 @@ jobs:
 
       - name: Build CachyOS BBRv3 Kernel (kernel, modules, config)
         run: |
-          nix build .#kernel --out-link result-kernel --print-build-logs
-          nix build .#kernel.modules --out-link result-modules --print-build-logs
-          nix build .#kernel.configfile --out-link result-config --print-build-logs
+          nix build .#kernel --no-link --print-build-logs
+          nix build .#kernel.modules --no-link --print-build-logs
+          nix build .#kernel.configfile --no-link --print-build-logs
 
       - name: Package for Generic Linux
         run: |
-          KERNEL_OUT="$(readlink -f result-kernel)"
-          MODULES_OUT="$(readlink -f result-modules)"
-          CONFIG_OUT="$(readlink -f result-config)"
+          KERNEL_OUT="$(nix build .#kernel --no-link --print-out-paths)"
+          MODULES_OUT="$(nix build .#kernel.modules --no-link --print-out-paths)"
+          CONFIG_OUT="$(nix build .#kernel.configfile --no-link --print-out-paths)"
+
+          echo "KERNEL_OUT=${KERNEL_OUT}"
+          echo "MODULES_OUT=${MODULES_OUT}"
+          echo "CONFIG_OUT=${CONFIG_OUT}"
 
           KVER="$(ls -1 "${MODULES_OUT}/lib/modules" | head -n 1)"
           test -n "${KVER}"
@@ -86,7 +90,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG_NAME="v${KVER}"
-          RELEASE_TITLE="Linux CachyOS Server Kernel v${KVER} (native BBRv3, x86-64-v3, EEVDF)"
+          RELEASE_TITLE="Linux CachyOS Server Kernel v${KVER} (native BBRv3, x86-64-v3, HZ=1000, -O3)"
 
           cat << 'EOF' > release_notes.md
           ### Documentation
@@ -98,8 +102,8 @@ jobs:
           ### Key Settings
           * Native CachyOS **BBRv3 (`tcp_bbr3`)** built-in and default (`tcp_bbr` v1 & `tcp_cubic` as modules).
           * **`fq`** default qdisc.
-          * **`x86-64-v3`**, GCC `-O2` (`ccHarder = false`, `lto = "none"`).
-          * **`EEVDF`**, **`300 Hz`**, **`NO_HZ_IDLE`**, **`PREEMPT=y` + `PREEMPT_DYNAMIC=y`**, THP **`madvise`**.
+          * **`x86-64-v3`**, GCC **`-O3`** (`ccHarder = true`, `lto = "none"`).
+          * **`EEVDF`**, **`1000 Hz`**, **`NO_HZ_IDLE`**, **`PREEMPT=y` + `PREEMPT_DYNAMIC=y`**, THP **`madvise`**, **`mq-deadline`** built-in.
 
           ### Quick Install for Generic Linux (Debian, Ubuntu, Arch, Fedora)
           ```bash
